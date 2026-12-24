@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "research-workspace",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "serve"],
+      "port": 4870
+    },
+    {
+      "name": "research-workspace-test",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "serve:test"],
+      "port": 4871
+    }
+  ]
+}

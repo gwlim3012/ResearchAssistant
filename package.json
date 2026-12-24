@@ -1,0 +1,72 @@
+{
+  "name": "research-workspace",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k \"tsx watch server/index.ts\" \"vite\"",
+    "build": "vite build",
+    "serve": "tsx server/index.ts",
+    "mcp": "tsx server/mcp.ts",
+    "start": "vite build && tsx server/index.ts --open",
+    "serve:test": "tsx server/index.ts --port 4871 --data ./.testdata/data --config ./.testdata/config",
+    "build:server": "esbuild server/index.ts server/mcp.ts --bundle --platform=node --format=esm --target=node20 --outdir=build --out-extension:.js=.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\"",
+    "app": "vite build && npm run build:server && electron .",
+    "dist": "vite build && npm run build:server && electron-builder --win nsis"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "dompurify": "^3.5.2",
+    "express": "^4.22.3",
+    "marked": "^18.4.4",
+    "openai": "^7.82.1",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.16",
+    "zod": "^4.6.7",
+    "@types/express": "^4.17.25",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "concurrently": "^10.1.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "productName": "Workspace",
+  "description": "Local research workspace: papers, notes and canvas",
+  "author": "gwlim3012",
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "com.gwlim.workspace",
+    "productName": "Workspace",
+    "asar": false,
+    "files": [
+      "dist/**",
+      "build/**",
+      "electron/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "electron"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "electron/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Workspace"
+    },
+    "artifactName": "Workspace-Setup-${version}.${ext}"
+  }
+}

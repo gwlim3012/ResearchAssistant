@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.testdata/
+*.log
+.env
+.env.*
+config.json
+build/
+release/
