@@ -50,6 +50,8 @@ export function Assistant({ active }: { active: boolean }) {
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const busy = !!busyId;
+  const busyRef = useRef(false);
+  busyRef.current = busy;
   const messages = convos.find((c) => c.id === cur)?.messages || [];
   const sorted = [...convos].sort((x, y) => (y.at || '').localeCompare(x.at || ''));
 
@@ -75,7 +77,13 @@ export function Assistant({ active }: { active: boolean }) {
       setModel((c) => (list.includes(c) ? c : list.find((x) => x === 'cc:sonnet') || list[0] || ''));
       if (!list.length) setError('No model is available. Sign in to Claude Code with your subscription, or add an OpenAI API key in Option.');
     }).catch((e) => setError(e.message));
-    return () => abortRef.current?.abort();
+    // Sync 버튼: 답변을 받는 중이 아니면 저장된 대화 목록을 다시 읽는다.
+    const sync = () => { if (!busyRef.current) api.assistantHistory().then(setConvos).catch(() => {}); };
+    window.addEventListener('rw-sync', sync);
+    return () => {
+      window.removeEventListener('rw-sync', sync);
+      abortRef.current?.abort();
+    };
   }, []);
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });

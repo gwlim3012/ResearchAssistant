@@ -164,6 +164,9 @@ export function Library() {
   };
   useEffect(() => {
     load();
+    // Sync 버튼: 연구 폴더에서 목록을 다시 읽는다.
+    window.addEventListener('rw-sync', load);
+    return () => window.removeEventListener('rw-sync', load);
   }, []);
 
   const cats = useMemo(() => {

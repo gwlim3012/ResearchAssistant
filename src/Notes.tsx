@@ -153,7 +153,7 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
   // 창으로 돌아왔을 때: 저장할 것이 없으면 디스크의 최신 내용을 다시 읽는다(다른 PC·Claude 가 고친 내용 반영).
   useEffect(() => {
     const onFocus = async () => {
-      if (!slug || !date || date === 'graph') return;
+      if (!slug || !date || date === 'graph') return void loadTopics();
       const idle = () => !pending.current && (saveStateRef.current === '' || saveStateRef.current === 'saved');
       if (!idle()) return;
       try {
@@ -165,7 +165,11 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
       }
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    window.addEventListener('rw-sync', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('rw-sync', onFocus);
+    };
   }, [slug, date]);
 
   async function deleteEntry() {

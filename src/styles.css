@@ -692,3 +692,8 @@ button.side-title.fold:hover { color: var(--text); background: var(--s2); }
 [data-theme='dark'] .rg-fb { background: #3a3420; }
 [data-theme='dark'] .toast-item button.primary { color: #1c2330; background: #fff; }
 .dlg > input { font-size: 14px; padding: 8px 10px; }
+.sync-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; font-size: 12.5px; border-radius: 7px; background: none; border: 1px solid var(--line); color: var(--muted); }
+.sync-btn:hover { background: var(--s2); color: var(--text); }
+.sync-btn.spin svg { animation: spin .7s linear infinite; }
+.sync-btn + .sync { margin-left: 4px; }
+@keyframes spin { to { transform: rotate(360deg); } }

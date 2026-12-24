@@ -7,7 +7,10 @@ export function CalendarPage() {
   const [topics, setTopics] = useState<Topic[] | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
-    api.topics().then(setTopics).catch((e) => setError(e.message));
+    const load = () => api.topics().then(setTopics).catch((e) => setError(e.message));
+    load();
+    window.addEventListener('rw-sync', load);
+    return () => window.removeEventListener('rw-sync', load);
   }, []);
   return (
     <div className="cal-page">

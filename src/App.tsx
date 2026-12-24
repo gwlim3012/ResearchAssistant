@@ -10,7 +10,7 @@ import { Assistant } from './Assistant';
 import { Dialogs } from './dialog';
 import { CalendarPage } from './CalendarPage';
 import { api, Config, go } from './api';
-import { Toasts } from './toast';
+import { Toasts, toast } from './toast';
 
 type Route = { parts: string[]; query: URLSearchParams };
 
@@ -68,6 +68,21 @@ export function App() {
   }, []);
 
   const [page = 'papers', a, b] = route.parts;
+  // Sync: 열려 있는 화면이 연구 폴더의 최신 내용을 다시 읽는다(다른 PC 에서 바뀐 것이 Drive 로 내려온 뒤 반영).
+  const [syncing, setSyncing] = useState(false);
+  const sync = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    window.dispatchEvent(new Event('rw-sync'));
+    try {
+      const [c, papers] = await Promise.all([api.config(), api.papers(), new Promise((r) => setTimeout(r, 600))]);
+      setCfg(c);
+      toast(`Synced: ${papers.length} papers read from the research folder.`);
+    } catch (e) {
+      toast((e as Error).message, { error: true });
+    }
+    setSyncing(false);
+  };
   const assistOpened = useRef(false);
   if (page === 'assistant') assistOpened.current = true;
   const tab = page === 'paper' ? 'papers' : page;
@@ -105,6 +120,17 @@ export function App() {
             if (e.key === 'Enter' && v) go(`#/search?q=${encodeURIComponent(v)}`);
           }}
         />
+        <button
+          className={'sync-btn' + (syncing ? ' spin' : '')}
+          title="Sync: read the latest papers and notes from the research folder"
+          aria-label="Sync"
+          onClick={sync}
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21 12a9 9 0 0 1-15.5 6.2L3 16" /><path d="M3 21v-5h5" /><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8" /><path d="M21 3v5h-5" />
+          </svg>
+          Sync
+        </button>
         {cfg && (
           <a href="#/settings" className={'sync' + (cfg.inDrive ? ' ok' : '')} title={cfg.dataDir}>
             <i />
