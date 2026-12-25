@@ -872,3 +872,16 @@ table.papers { background: none; box-shadow: none; border-radius: 0; border-coll
 .cal:not(.compact) .cal-cell { height: 140px; min-height: 0; }
 .cal:not(.compact) .cal-cell.off { height: 140px; }
 .cal-todo, .cal-more, .cal-chip { flex: none; }
+
+/* ---------- 태그 여러 개 고르기, 표의 태그 누르기 ---------- */
+.papers .tags button.tag { border: 0; cursor: pointer; font-family: inherit; line-height: inherit; }
+.papers .tags button.tag:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); }
+.papers .tags button.tag.on, .tagbar .tag.on { background: var(--accent); color: #fff; }
+.papers .tags:hover { background: none; }
+.tag-edit { border: 0; background: none; color: var(--m2); padding: 0 4px; font-size: 12px; line-height: 18px; border-radius: 5px; opacity: 0; cursor: pointer; }
+.papers tbody tr:hover .tag-edit, .tag-edit:focus-visible { opacity: 1; }
+.tag-edit:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+.tagbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px; font-size: 12.5px; color: var(--muted); }
+.tagbar .tag { border: 0; cursor: pointer; font-size: 12px; padding: 2px 6px 2px 8px; border-radius: 5px; display: inline-flex; align-items: center; gap: 5px; }
+.tagbar .tag b { font-weight: 500; opacity: .75; }
+.tagbar .muted { margin-left: auto; font-size: 12px; }

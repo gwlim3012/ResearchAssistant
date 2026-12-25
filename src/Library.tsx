@@ -56,7 +56,12 @@ export function Library() {
   const view0 = useRef(savedView()).current;
   const contentRef = useRef<HTMLElement>(null);
   const [cat, setCat] = useState<string | null>(view0.cat);
-  const [tag, setTag] = useState<string | null>((view0 as any).tag ?? null);
+  // 고른 태그(여러 개). 고른 태그를 모두 가진 논문만 보인다. 예전에 저장된 보기(tag 하나)도 읽는다.
+  const [tags, setTags] = useState<string[]>(() => {
+    const v = view0 as any;
+    return Array.isArray(v.tags) ? v.tags.filter((t: unknown) => typeof t === 'string') : typeof v.tag === 'string' ? [v.tag] : [];
+  });
+  const toggleTag = (t: string) => setTags((l) => (l.includes(t) ? l.filter((x) => x !== t) : [...l, t]));
   // 사이드바 묶음 접기(다음에 열어도 유지)
   const [closed, setClosed] = useState<Record<string, boolean>>(() => { try { return JSON.parse(localStorage.getItem('rw.sideClosed') || '{}'); } catch { return {}; } });
   const toggle = (k: string) => setClosed((c) => { const n = { ...c, [k]: !c[k] }; localStorage.setItem('rw.sideClosed', JSON.stringify(n)); return n; });
@@ -80,7 +85,7 @@ export function Library() {
   const [status, setStatus] = useState(view0.status);
   const [q, setQ] = useState(view0.q);
   const viewRef = useRef(view0);
-  viewRef.current = { cat, folder, status, q, tag, top: viewRef.current.top } as typeof view0;
+  viewRef.current = { cat, folder, status, q, tags, top: viewRef.current.top } as typeof view0;
   useEffect(() => {
     const el = contentRef.current;
     const onScroll = () => { if (el) viewRef.current.top = el.scrollTop; };
@@ -93,7 +98,7 @@ export function Library() {
   useEffect(() => {
     const home = () => {
       setCat(null);
-      setTag(null);
+      setTags([]);
       setFolder(null);
       setStatus('');
       setQ('');
@@ -289,7 +294,7 @@ export function Library() {
   const shown = [...papers].sort(SORTS[sort] || SORTS.added).filter((p) => {
     if (folder === NONE ? p.folder : folder !== null && (p.folder || '') !== folder) return false;
     if (cat === NONE ? p.category : cat !== null && p.category !== cat) return false;
-    if (tag !== null && !p.tags.includes(tag)) return false;
+    if (tags.length && !tags.every((t) => p.tags.includes(t))) return false;
     if (status && p.status !== status) return false;
     if (q) {
       const s = q.toLowerCase();
@@ -418,16 +423,17 @@ export function Library() {
 
         <button className="side-title fold" style={{ marginTop: 18 }} aria-expanded={!closed.tags} onClick={() => toggle('tags')}>
           <span><i className={'chev' + (closed.tags ? '' : ' open')}>›</i>Tags</span>
-          {closed.tags && tag !== null && <em>{tag}</em>}
+          {closed.tags && tags.length > 0 && <em>{tags.join(', ')}</em>}
         </button>
         {!closed.tags && <>
           <div className="side-tags">
-            {(allTags ? tagList : tagList.slice(0, 18)).concat(!allTags && tag !== null && tagList.findIndex(([t]) => t === tag) >= 18 ? tagList.filter(([t]) => t === tag) : []).map(([t, n]) => (
-              <button key={t} className={'tag' + (tag === t ? ' on' : '')} title={`${t} · ${n}`} onClick={() => setTag(tag === t ? null : t)}>
+            {(allTags ? tagList : tagList.slice(0, 18).concat(tagList.slice(18).filter(([t]) => tags.includes(t)))).map(([t, n]) => (
+              <button key={t} className={'tag' + (tags.includes(t) ? ' on' : '')} aria-pressed={tags.includes(t)} title={`${t} · ${n}`} onClick={() => toggleTag(t)}>
                 <span>{t}</span><b>{n}</b>
               </button>
             ))}
           </div>
+          {tags.length > 0 && <button className="link side-more" onClick={() => setTags([])}>Clear {tags.length === 1 ? 'tag' : `${tags.length} tags`}</button>}
           {tagList.length > 18 && <button className="link side-more" onClick={() => setAllTags(!allTags)}>{allTags ? 'Show fewer' : `Show all ${tagList.length}`}</button>}
         </>}
       </aside>
@@ -495,6 +501,16 @@ export function Library() {
             />
           </div>
         )}
+        {tags.length > 0 && (
+          <div className="tagbar">
+            <span>{tags.length === 1 ? 'Tag' : 'Tags (all of)'}</span>
+            {tags.map((t) => (
+              <button key={t} className="tag on" title={`Stop filtering by ${t}`} onClick={() => toggleTag(t)}>{t}<b>×</b></button>
+            ))}
+            <button className="link" onClick={() => setTags([])}>Clear</button>
+            <span className="muted">{shown.length} of {papers.length}</span>
+          </div>
+        )}
         {busy && <div className="notice">{busy}…</div>}
         {error && <div className="notice error">{error}</div>}
 
@@ -513,7 +529,7 @@ export function Library() {
                 <th style={{ width: 120 }}>Status</th>
               </tr>
             </thead>
-            <tbody className="swap" key={`${folder}|${cat}|${status}|${sort}`}>
+            <tbody className="swap" key={`${folder}|${cat}|${status}|${sort}|${tags.join(',')}`}>
               {shown.map((p) => (
                 <tr
                   key={p.id}
@@ -566,7 +582,7 @@ export function Library() {
                     </select>
                   </td>
                   <td data-noopen>
-                    <TagCell tags={p.tags} onSave={(tags) => patch(p.id, { tags })} />
+                    <TagCell tags={p.tags} picked={tags} onPick={toggleTag} onSave={(next) => patch(p.id, { tags: next })} />
                   </td>
                   <td>
                     <span className="status">
@@ -627,13 +643,16 @@ function shortAuthors(authors: string) {
   return `${list[0]} et al.`;
 }
 
-// 태그는 작은 칩으로 보여 주고, 누르면 쉼표로 구분해 고친다. 없으면 빈칸.
-function TagCell({ tags, onSave }: { tags: string[]; onSave: (tags: string[]) => void }) {
+// 태그 칩을 누르면 그 태그로 목록을 거른다(다시 누르면 해제). 칩 옆 빈 곳이나 연필을 누르면 쉼표로 구분해 고친다.
+function TagCell({ tags, picked, onPick, onSave }: { tags: string[]; picked: string[]; onPick: (t: string) => void; onSave: (tags: string[]) => void }) {
   const [editing, setEditing] = useState(false);
   if (!editing) {
     return (
-      <div className="tags" title="Click to edit tags" onClick={() => setEditing(true)}>
-        {tags.map((t) => <span key={t} className="tag">{t}</span>)}
+      <div className="tags" title="Click a tag to filter · click the empty space to edit" onClick={() => setEditing(true)}>
+        {tags.map((t) => (
+          <button key={t} className={'tag' + (picked.includes(t) ? ' on' : '')} aria-pressed={picked.includes(t)} title={picked.includes(t) ? `Stop filtering by ${t}` : `Show papers tagged ${t}`} onClick={(e) => { e.stopPropagation(); onPick(t); }}>{t}</button>
+        ))}
+        <button className="tag-edit" title="Edit tags" aria-label="Edit tags" onClick={(e) => { e.stopPropagation(); setEditing(true); }}>✎</button>
       </div>
     );
   }
