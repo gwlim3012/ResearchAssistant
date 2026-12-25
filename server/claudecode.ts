@@ -2,6 +2,7 @@
 // 사용자가 자신의 구독으로 로그인해 둔 프로그램을 부르기만 하며, 로그인 정보는 읽거나 저장하지 않는다.
 // 사용량은 API 과금이 아니라 구독 한도에서 차감된다.
 import { spawn } from 'node:child_process';
+import { recordRateLimit, recordTokens } from './usage';
 import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -160,6 +161,8 @@ async function* stream(bin: string, args: string[], input: string, signal?: Abor
       } else if (ev.type === 'stream_event' && ev.event?.delta?.type === 'text_delta') {
         yielded = true;
         yield ev.event.delta.text as string;
+      } else if (ev.type === 'rate_limit_event') {
+        recordRateLimit(ev);
       } else if (ev.type === 'result') {
         result = ev;
       }
@@ -168,6 +171,7 @@ async function* stream(bin: string, args: string[], input: string, signal?: Abor
   const code = await closed;
   // 사용량을 서버 로그에 남긴다(캐시에서 읽은 양 확인용). 내용은 적지 않는다.
   const u = result?.usage;
+  if (u) recordTokens('cc', { input: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), output: u.output_tokens ?? 0, cached: u.cache_read_input_tokens ?? 0 });
   if (u) console.log(`[ai] claude-code in=${u.input_tokens ?? 0} cache_read=${u.cache_read_input_tokens ?? 0} cache_write=${u.cache_creation_input_tokens ?? 0} out=${u.output_tokens ?? 0}`);
   clearTimeout(idle!);
   if (signal?.aborted) return;

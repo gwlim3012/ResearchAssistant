@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { api, flushers, go, Paper, today, Topic } from './api';
+import { api, cached, flushers, go, Paper, today, Topic } from './api';
 import { toast } from './toast';
 import { Calendar } from './Calendar';
 import { Board } from './Board';
@@ -20,9 +20,26 @@ function template(prev: string): string {
   return (carry ? `## 이어서 할 일\n${carry}\n\n` : '') + '## 오늘 한 일\n\n\n## 다음 할 일\n\n';
 }
 
+// 실험 하나를 나중에 다시 돌릴 수 있게 적는 틀. 그냥 마크다운이라 필요 없는 줄은 지우면 된다.
+const EXPERIMENT = `### 실험: 
+- **가설**: 
+- **명령**: \`\`
+- **커밋 / 브랜치**: 
+- **환경**: (서버, GPU, 주요 버전)
+- **데이터 / 설정**: 
+- **결과**: 
+
+| 지표 | 기준 | 이번 |
+| --- | --- | --- |
+|  |  |  |
+
+- **결론**: 
+- **다음**: 
+`;
+
 export function Notes({ slug, date }: { slug?: string; date?: string }) {
-  const [topics, setTopics] = useState<Topic[]>([]);
-  const [papers, setPapers] = useState<Paper[]>([]);
+  const [topics, setTopics] = useState<Topic[]>(cached.topics || []);
+  const [papers, setPapers] = useState<Paper[]>(cached.papers || []);
   const [newTopic, setNewTopic] = useState('');
   const [error, setError] = useState('');
   const [content, setContent] = useState('');
@@ -54,7 +71,7 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
     if (error) toast(error, { error: true });
   }, [error]);
 
-  const [topicsLoaded, setTopicsLoaded] = useState(false);
+  const [topicsLoaded, setTopicsLoaded] = useState(!!cached.topics);
   const loadTopics = () => api.topics().then(setTopics).catch((e) => setError(e.message)).finally(() => setTopicsLoaded(true));
   useEffect(() => {
     loadTopics();
@@ -63,6 +80,9 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
 
   const topic = topics.find((t) => t.slug === slug);
   const key = slug && date ? `${slug}/${date}` : '';
+  const keyRef = useRef(key);
+  keyRef.current = key;
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     if (slug) return void localStorage.setItem('rw.lastTopic', slug);
@@ -96,8 +116,8 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
       setTags(n.tags || []);
       setLoadedKey(`${slug}/${date}`);
       setSaveState('');
-      // 비어 있거나 방금 만든 기록(오늘 한 일이 빈 칸)은 바로 편집 모드로 연다.
-      setMode((m) => (m === 'board' ? m : n.content.trim() && !/##\s*오늘 한 일\s*\n\s*\n\s*##/.test(n.content) ? 'view' : 'edit'));
+      // 이미 있는 기록은 View 로 연다(더블클릭하거나 Edit 을 누르면 편집). 아직 없는 날짜만 바로 편집 모드로 연다.
+      setMode(n.exists && n.content.trim() ? 'view' : 'edit');
     })().catch((e) => setError(e.message));
     return () => {
       alive = false;
@@ -117,7 +137,9 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
       window.clearTimeout(retries.current[k]);
       if (pending.current === run) pending.current = null;
       try {
-        const r = await api.saveNote(s, d, { content: nextContent, papers: nextLinked, tags: nextTags, base: force ? undefined : bases.current[k] });
+        // force("내 것 유지"): 덮어쓰이는 다른 버전은 서버가 .trash 에 남긴다. 남기지 못하면 덮어쓰지 않는다.
+        const r = await api.saveNote(s, d, { content: nextContent, papers: nextLinked, tags: nextTags, ...(force ? { keepOther: true } : { base: bases.current[k] }) });
+        if (force) toast('Saved your version. The other version was kept in the .trash folder of your research folder.');
         const created = bases.current[k] == null;
         bases.current[k] = r.rev;
         setSaveState('saved');
@@ -136,11 +158,15 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
     timer.current = window.setTimeout(run, force ? 0 : 700);
   };
 
-  // 다른 곳에서 바뀐 노트를 다시 불러온다.
-  const reloadNote = async () => {
+  // 다른 곳에서 바뀐 노트를 다시 불러온다. keepMine: 화면에 있던 내 내용을 먼저 .trash 에 남긴다(남기지 못하면 불러오지 않는다).
+  const reloadNote = async (keepMine = false) => {
     if (!slug || !date) return;
     const n = await api.note(slug, date);
     if (!n.exists) return;
+    if (keepMine && contentRef.current !== n.content) {
+      await api.keepDiscardedNote(slug, date, contentRef.current);
+      toast('Loaded the other version. Your unsaved version was kept in the .trash folder of your research folder.');
+    }
     window.clearTimeout(timer.current);
     pending.current = null;
     bases.current[`${slug}/${date}`] = n.rev;
@@ -220,12 +246,24 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
   }
 
   // 붙여넣거나 끌어다 놓은 이미지를 올리고 커서 자리에 마크다운으로 넣는다.
+  // 올리는 동안 다른 날짜·주제로 옮겨 갔으면, 지금 화면의 노트가 아니라 올리기 시작한 노트 끝에 덧붙인다.
+  async function movedAway(startKey: string, startDate: string | undefined, md: string): Promise<boolean> {
+    if (keyRef.current === startKey) return false;
+    if (slug && startDate && startDate !== 'graph') {
+      await api.appendNote(slug, startDate, md);
+      toast(`Added to the ${startDate} entry, where the upload started.`);
+    }
+    return true;
+  }
+
   async function insertImages(files: File[], el: HTMLTextAreaElement) {
     if (!slug) return;
+    const startKey = key;
     setUploading(true);
     try {
       const parts: string[] = [];
       for (const f of files) parts.push((await (/^image\/(png|jpeg|gif|webp)$/.test(f.type) ? api.uploadNoteImage(slug, f) : api.uploadNoteFile(slug, f))).markdown);
+      if (await movedAway(startKey, date, parts.join('\n'))) return void setUploading(false);
       // 올리는 동안 입력한 글을 지우지 않도록, 끝난 시점의 본문과 커서 자리에 넣는다.
       const cur = contentRef.current;
       const at = Math.min(el.isConnected ? el.selectionStart ?? cur.length : cur.length, cur.length);
@@ -237,6 +275,22 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
       setError(err.message || 'Couldn’t add the image.');
     }
     setUploading(false);
+  }
+
+  // 실험 기록 틀을 커서 자리(편집 중이 아니면 맨 끝)에 넣는다.
+  function insertExperiment() {
+    const cur = contentRef.current;
+    const el = inputRef.current;
+    const at = mode === 'edit' && el ? Math.min(el.selectionStart ?? cur.length, cur.length) : cur.trimEnd().length;
+    const head = cur.slice(0, at);
+    const text = (head && !head.endsWith('\n\n') ? (head.endsWith('\n') ? '\n' : '\n\n') : '') + EXPERIMENT + '\n';
+    const next = head + text + cur.slice(at).replace(/^\n+/, '');
+    setContent(next);
+    scheduleSave(next, linkedRef.current);
+    setMode('edit');
+    // 제목 줄 끝에 커서를 둔다.
+    const pos = head.length + text.indexOf('### 실험: ') + '### 실험: '.length;
+    setTimeout(() => { const t = inputRef.current; if (t) { t.focus(); t.setSelectionRange(pos, pos); } }, 30);
   }
 
   const html = useMemo(
@@ -255,10 +309,12 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
   const attachIn = useRef<HTMLInputElement>(null);
   async function attachFiles(files: File[]) {
     if (!slug || !files.length) return;
+    const startKey = key;
     setUploading(true);
     try {
       const parts: string[] = [];
       for (const f of files) parts.push('- ' + (await api.uploadNoteFile(slug, f)).markdown);
+      if (await movedAway(startKey, date, parts.join('\n'))) return void setUploading(false);
       const cur = contentRef.current;
       const next = cur.trimEnd() + (cur.trim() ? '\n\n' : '') + parts.join('\n') + '\n';
       setContent(next);
@@ -341,7 +397,7 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
                 {saveState === 'conflict' && (
                   <div className="notice conflict">
                     <span>This entry was changed somewhere else (another PC or Claude) after you opened it, so your latest edits here are not saved yet.</span>
-                    <button onClick={() => reloadNote().catch((e) => setError(e.message))}>Load the other version</button>
+                    <button onClick={() => reloadNote(true).catch((e) => setError(e.message))}>Load the other version</button>
                     <button onClick={() => scheduleSave(content, linked, tags, true)}>Keep mine</button>
                   </div>
                 )}
@@ -407,12 +463,14 @@ export function Notes({ slug, date }: { slug?: string; date?: string }) {
                     <a key={a.file} className="chip attach-chip" href={`/api/note-file/${encodeURIComponent(slug || '')}/${a.file}`} title="Download">📎 {a.label}</a>
                   ))}
                   <button className="tag-add attach-add" onClick={() => attachIn.current?.click()}>+ Attach file</button>
+                  <button className="tag-add attach-add" title="Insert an experiment record: hypothesis, command, commit, environment, results, conclusion" onClick={insertExperiment}>+ Experiment</button>
                   <input ref={attachIn} type="file" multiple hidden onChange={(e) => { attachFiles([...(e.target.files || [])]); e.target.value = ''; }} />
                 </div>
                 {mode === 'board' ? (
                   <Board key={key} slug={slug!} date={date} noteHtml={html} wide={wide} onWide={() => setWide((w) => !w)} onEditNote={() => setMode('edit')} />
                 ) : mode === 'edit' ? (
                   <textarea
+                    ref={inputRef}
                     className="md-input"
                     value={content}
                     placeholder="Write in Markdown. Paste images, or drag and drop files."

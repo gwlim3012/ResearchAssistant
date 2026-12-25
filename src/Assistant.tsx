@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { marked } from 'marked';
-import DOMPurify from 'dompurify';
 import { api, AssistConvo, AssistMsg } from './api';
 import { toast } from './toast';
+import { Usage } from './Usage';
+import { Md, throttled } from './Md';
 
 // 앱 전체를 대상으로 일하는 어시스턴트. Claude 구독(Claude Code) 또는 GPT(API 키)로 돌아가며 이 앱의 MCP 도구만 쓴다.
 const label = (m: string) => (m.startsWith('cc:') ? `Claude ${m.slice(3)} (subscription)` : m.replace(/^openai:/, ''));
@@ -25,7 +25,6 @@ const IDEAS = [
   '안 읽은 논문 중에서 지금 연구에 가장 도움이 될 3편을 골라 이유와 함께 알려 줘',
   'KV cache 압축 관련 최근 논문을 찾아서 후보를 보여 줘',
 ];
-const render = (md: string) => DOMPurify.sanitize(marked.parse(md, { async: false, breaks: true }) as string);
 
 const newId = () => 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 const when = (iso: string) => {
@@ -55,7 +54,23 @@ export function Assistant({ active }: { active: boolean }) {
   const messages = convos.find((c) => c.id === cur)?.messages || [];
   const sorted = [...convos].sort((x, y) => (y.at || '').localeCompare(x.at || ''));
 
-  const persist = (list: AssistConvo[]) => api.saveAssistantHistory(list).catch(() => toast('Couldn’t save the conversation.', { error: true }));
+  // 저장된 대화를 읽지 못한 상태에서는 저장하지 않는다(읽기 실패를 지금 화면의 목록으로 덮어쓰지 않게).
+  const histOk = useRef(false);
+  const [usageTick, setUsageTick] = useState(0);
+  const persist = (list: AssistConvo[]) => {
+    if (!histOk.current) return void toast('Saved conversations couldn’t be loaded, so this one isn’t being saved. Press Sync to try again.', { error: true });
+    return api.saveAssistantHistory(list).catch(() => toast('Couldn’t save the conversation.', { error: true }));
+  };
+  // 읽어 온 목록에 아직 저장하지 못한 이 화면의 대화를 합친다.
+  const adopt = (list: AssistConvo[]) => {
+    const merged = [...list, ...convosRef.current.filter((c) => !list.some((x) => x.id === c.id))];
+    const recovering = !histOk.current && merged.length > list.length;
+    histOk.current = true;
+    convosRef.current = merged;
+    setConvos(merged);
+    if (recovering) persist(merged);
+    return merged;
+  };
   const setMsgs = (id: string, msgs: AssistMsg[], title?: string) =>
     setConvos((prev) => {
       const at = new Date().toISOString();
@@ -66,11 +81,11 @@ export function Assistant({ active }: { active: boolean }) {
 
   useEffect(() => {
     api.assistantHistory().then((list) => {
-      setConvos(list);
+      adopt(list);
       // 가장 최근 대화를 이어서 연다.
       const last = [...list].sort((x, y) => (y.at || '').localeCompare(x.at || ''))[0];
-      if (last) setCur(last.id);
-    }).catch(() => {});
+      if (last) setCur((c) => c || last.id);
+    }).catch(() => toast('Couldn’t load saved conversations. Press Sync to try again.', { error: true }));
     api.models().then((m) => {
       const list = [...m.subscription.map((x) => `cc:${x}`), ...m.openai.map((x) => `openai:${x}`)];
       setOptions(list);
@@ -78,7 +93,7 @@ export function Assistant({ active }: { active: boolean }) {
       if (!list.length) setError('No model is available. Sign in to Claude Code with your subscription, or add an OpenAI API key in Option.');
     }).catch((e) => setError(e.message));
     // Sync 버튼: 답변을 받는 중이 아니면 저장된 대화 목록을 다시 읽는다.
-    const sync = () => { if (!busyRef.current) api.assistantHistory().then(setConvos).catch(() => {}); };
+    const sync = () => { if (!busyRef.current) api.assistantHistory().then(adopt).catch(() => {}); };
     window.addEventListener('rw-sync', sync);
     return () => {
       window.removeEventListener('rw-sync', sync);
@@ -110,6 +125,8 @@ export function Assistant({ active }: { active: boolean }) {
     abortRef.current = ac;
     let answer = '';
     const tools: string[] = [];
+    // 조각마다 다시 그리지 않고 잠깐씩 모아서 그린다.
+    const paint = throttled(() => setMsgs(id, [...history, { role: 'assistant', content: answer, tools: [...tools], model }]));
     try {
       await api.assistant(
         { model, messages: history.map((m) => ({ role: m.role, content: m.content })) },
@@ -123,15 +140,17 @@ export function Assistant({ active }: { active: boolean }) {
           } else if (ev.t === 'error') {
             setError(ev.v);
           }
-          setMsgs(id, [...history, { role: 'assistant', content: answer, tools: [...tools], model }]);
+          paint.call();
         },
         ac.signal,
       );
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError((e as Error).message);
     }
+    paint.cancel();
     setBusyId('');
     setDoing('');
+    setUsageTick((n) => n + 1);
     if (answer.trim()) {
       setMsgs(id, [...history, { role: 'assistant', content: answer.trim(), tools, model, at: new Date().toISOString() }]);
       persist(convosRef.current);
@@ -202,7 +221,7 @@ export function Assistant({ active }: { active: boolean }) {
                 ) : (
                   <>
                     {!!m.tools?.length && <div className="amsg-tools">{[...new Set(m.tools)].map((t) => <span key={t}>{TOOL_LABEL[t] || t}</span>)}</div>}
-                    {m.content && <div className="md-view" dangerouslySetInnerHTML={{ __html: render(m.content) }} />}
+                    {m.content && <Md text={m.content} />}
                     {busyId === cur && i === messages.length - 1 && <div className="amsg-doing pulse">{doing ? doing + '…' : m.content ? '' : 'Thinking…'}</div>}
                   </>
                 )}
@@ -231,6 +250,7 @@ export function Assistant({ active }: { active: boolean }) {
                 <select value={model} title="Model" onChange={(e) => { setModel(e.target.value); localStorage.setItem('rw.assistModel', e.target.value); }}>
                   {options.map((m) => <option key={m} value={m}>{label(m)}</option>)}
                 </select>
+                {model && <Usage model={model} tick={usageTick} />}
                 <span className="grow" />
                 {busy ? <button onClick={() => abortRef.current?.abort()}>Stop</button> : <button className="primary" disabled={!input.trim() || !model} onClick={() => send()}>Send</button>}
               </div>

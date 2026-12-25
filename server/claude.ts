@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { recordTokens } from './usage';
 
 export type ChatMsg = { role: 'user' | 'assistant'; content: string };
 export type PaperContext = { title: string; pdfBase64?: string; text: string };
@@ -88,6 +89,8 @@ export async function* chat(apiKey: string | undefined, model: string, paper: Pa
         }
       }
       const final = await (stream as any).finalMessage();
+      const u = final.usage;
+      if (u) recordTokens('claude', { input: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), output: u.output_tokens ?? 0, cached: u.cache_read_input_tokens ?? 0 });
       if (final.stop_reason === 'refusal') yield '\n\n_(The model declined to answer this request.)_';
       if (final.stop_reason === 'max_tokens') yield '\n\n_(The answer was cut off at the length limit.)_';
       return;

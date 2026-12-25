@@ -4,8 +4,8 @@ import * as pdfjsLib from 'pdfjs-dist';
 import { EventBus, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { api, Backlink, Highlight, Paper, Quote, Rect, STATUS, today, Topic } from './api';
-import { toast } from './toast';
+import { api, cached, flushers, Backlink, Highlight, Paper, Quote, Rect, STATUS, today, Topic } from './api';
+import { toast as notify } from './toast';
 import { Chat } from './Chat';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -72,7 +72,7 @@ export function Reader({ id, hl }: { id: string; hl?: string }) {
   const [pages, setPages] = useState(0);
   const [auto, setAuto] = useState(() => localStorage.getItem('rw.autoTranslate') !== '0');
   const [lang, setLang] = useState(() => localStorage.getItem('rw.lang') || 'ko');
-  const [topics, setTopics] = useState<Topic[]>([]);
+  const [topics, setTopics] = useState<Topic[]>(cached.topics || []);
   const [backlinks, setBacklinks] = useState<Backlink[]>([]);
   const [summary, setSummary] = useState({ content: '', model: '', at: '' });
   const [sumBusy, setSumBusy] = useState(false);
@@ -208,7 +208,40 @@ export function Reader({ id, hl }: { id: string; hl?: string }) {
     bumpHistory((n) => n + 1);
   }, [id]);
 
+  // 이 화면이 닫힌 뒤에 끝난 작업(번역 등)이 예전 목록으로 저장하지 못하게 한다.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  // 저장은 한 번에 하나씩 보낸다. 보내는 동안 쌓인 변경은 가장 최근 목록 하나로 합쳐 다음에 보낸다(순서가 뒤바뀌어 옛 목록이 남는 일이 없다).
+  const queued = useRef<Highlight[] | null>(null);
+  const sending = useRef<Promise<void> | null>(null);
+  const pump = () => {
+    if (sending.current) return sending.current;
+    sending.current = (async () => {
+      while (queued.current) {
+        const list = queued.current;
+        queued.current = null;
+        try {
+          await api.saveAnnotations(id, list);
+        } catch (e) {
+          // 더 새로운 목록이 기다리고 있으면 그것을 보내고, 아니면 알린다(다음 변경 때 전체가 다시 저장된다).
+          if (!queued.current) flash('Highlight save failed: ' + (e as Error).message);
+        }
+      }
+      sending.current = null;
+    })();
+    return sending.current;
+  };
+  useEffect(() => {
+    const flush = () => sending.current || undefined;
+    flushers.add(flush);
+    return () => void flushers.delete(flush);
+  }, []);
+
   const save = (next: Highlight[], record = true) => {
+    if (!alive.current) return;
     // 하이라이트를 불러오기 전에는 저장하지 않는다(읽기 실패를 빈 목록으로 덮어쓰지 않게).
     if (!loaded) return flash('Highlights haven’t loaded yet, so this wasn’t saved. Reload and try again.');
     if (record) {
@@ -218,7 +251,8 @@ export function Reader({ id, hl }: { id: string; hl?: string }) {
     }
     hlsRef.current = next;
     setHls(next);
-    api.saveAnnotations(id, next).catch((e) => flash('Save failed: ' + e.message));
+    queued.current = next;
+    pump();
   };
   const stepHistory = (dir: 'undo' | 'redo') => {
     const from = dir === 'undo' ? undoStack : redoStack;
@@ -410,8 +444,20 @@ export function Reader({ id, hl }: { id: string; hl?: string }) {
   const removeHl = (hid: string) => {
     const before = hlsRef.current;
     if (!before.some((h) => h.id === hid)) return;
+    const at = before.findIndex((h) => h.id === hid);
+    const removed = before[at];
     save(before.filter((h) => h.id !== hid));
-    toast('Highlight deleted.', { action: { label: 'Undo', run: () => save(before) } });
+    // 되돌리기는 지운 것 하나만 원래 자리에 다시 넣는다(그 뒤에 추가하거나 고친 것은 그대로 둔다).
+    notify('Highlight deleted.', {
+      action: {
+        label: 'Undo',
+        run: () => {
+          const cur = hlsRef.current;
+          if (cur.some((h) => h.id === hid)) return;
+          save([...cur.slice(0, at), removed, ...cur.slice(at)]);
+        },
+      },
+    });
   };
 
   const [translating, setTranslating] = useState<string | null>(null);
@@ -485,12 +531,17 @@ export function Reader({ id, hl }: { id: string; hl?: string }) {
   return (
     <div className="reader">
       <div className="reader-bar">
-        <a href="#/papers" className="back">← Library</a>
+        <a href="#/papers" className="back" title="Back to the paper list">
+          <svg viewBox="0 0 10 16" width="8" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 2L2 8l6 6" /></svg>
+          Library
+        </a>
         <div className="rtitle" title={paper?.title}>{paper?.title || '…'}</div>
         <span className="pageno">{pages ? `${pageNo} / ${pages}` : ''}</span>
-        <button onClick={() => zoom(1 / 1.15)} title="Zoom out">−</button>
-        <button onClick={() => zoom(1.15)} title="Zoom in">＋</button>
-        <button onClick={fit}>Fit width</button>
+        <div className="zoomgrp">
+          <button onClick={() => zoom(1 / 1.15)} title="Zoom out" aria-label="Zoom out">−</button>
+          <button onClick={fit} title="Fit the page to the width">Fit</button>
+          <button onClick={() => zoom(1.15)} title="Zoom in" aria-label="Zoom in">+</button>
+        </div>
         <button className="icon" title="Undo highlight change (Ctrl+Z)" disabled={!undoStack.current.length} onClick={() => stepHistory('undo')}>↶</button>
         <button className="icon" title="Redo highlight change (Ctrl+Y)" disabled={!redoStack.current.length} onClick={() => stepHistory('redo')}>↷</button>
         <span className="sep" />
@@ -542,7 +593,7 @@ export function Reader({ id, hl }: { id: string; hl?: string }) {
 
         <aside className="panel">
           <div className="tabs">
-            <button className={tab === 'memo' ? 'on' : ''} onClick={() => setTab('memo')}>Highlights {hls.length > 0 && `(${hls.length})`}</button>
+            <button className={tab === 'memo' ? 'on' : ''} onClick={() => setTab('memo')}>Highlights{hls.length > 0 && <i>{hls.length}</i>}</button>
             <button className={tab === 'chat' ? 'on' : ''} onClick={() => setTab('chat')}>Chat</button>
             <button className={tab === 'info' ? 'on' : ''} onClick={() => setTab('info')}>Info</button>
           </div>

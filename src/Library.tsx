@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, Folder, go, Paper, STATUS } from './api';
+import { api, cached, Folder, go, Paper, STATUS } from './api';
 import { ask } from './dialog';
 import { toast } from './toast';
 
@@ -36,9 +36,23 @@ async function readMeta(data: ArrayBuffer, fileName: string): Promise<Partial<Pa
   }
 }
 
+// 사이드바의 작은 선 아이콘(이모지 대신 글자색을 따라가는 선 그림).
+function Glyph({ name }: { name: 'folder' | 'stack' | 'tray' }) {
+  const d = {
+    folder: 'M2.5 5.2c0-.9.7-1.6 1.6-1.6h3l1.5 1.6h5.3c.9 0 1.6.7 1.6 1.6v5.4c0 .9-.7 1.6-1.6 1.6H4.1c-.9 0-1.6-.7-1.6-1.6V5.2z',
+    stack: 'M4.2 2.8h7.6c.8 0 1.4.6 1.4 1.4v9.6c0 .8-.6 1.4-1.4 1.4H4.2c-.8 0-1.4-.6-1.4-1.4V4.2c0-.8.6-1.4 1.4-1.4zM5.6 6.4h4.8M5.6 9h4.8M5.6 11.600h2.800',
+    tray: 'M2.6 10.200l1.900-5.600c.2-.6.7-1 1.400-1h4.200c.6 0 1.200.4 1.400 1l1.900 5.600v2.200c0 .8-.6 1.400-1.400 1.400H4c-.8 0-1.400-.6-1.400-1.400v-2.200zM2.800 10.200h3.100c.2.900 1 1.500 2.100 1.500s1.900-.6 2.100-1.500h3.100',
+  }[name];
+  return (
+    <svg className="glyph" viewBox="0 0 16 17" width="16" height="17" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  );
+}
+
 export function Library() {
-  const [papers, setPapers] = useState<Paper[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [papers, setPapers] = useState<Paper[]>(cached.papers || []);
+  const [loaded, setLoaded] = useState(!!cached.papers);
   const view0 = useRef(savedView()).current;
   const contentRef = useRef<HTMLElement>(null);
   const [cat, setCat] = useState<string | null>(view0.cat);
@@ -47,7 +61,7 @@ export function Library() {
   const [closed, setClosed] = useState<Record<string, boolean>>(() => { try { return JSON.parse(localStorage.getItem('rw.sideClosed') || '{}'); } catch { return {}; } });
   const toggle = (k: string) => setClosed((c) => { const n = { ...c, [k]: !c[k] }; localStorage.setItem('rw.sideClosed', JSON.stringify(n)); return n; });
   const [allTags, setAllTags] = useState(false);
-  const [folders, setFolders] = useState<Folder[]>([]);
+  const [folders, setFolders] = useState<Folder[]>(cached.folders || []);
   const [folder, setFolder] = useState<string | null>(view0.folder); // null: 전체, NONE: 폴더 없음
   const [dropOn, setDropOn] = useState<string | null>(null);
   // 행은 어디를 눌러도 열리고, 꾹 누르면(0.3초) 폴더로 끌어 옮길 수 있게 된다.
@@ -355,7 +369,7 @@ export function Library() {
           <button className="link" onClick={() => guard(newFolder)}>+ New folder</button>
         </div>
         <button className={'side-item' + (folder === null ? ' on' : '')} onClick={() => setFolder(null)}>
-          <span>All papers</span>
+          <span><Glyph name="stack" />All papers</span>
           <span className="count">{papers.length}</span>
         </button>
         {folders.map(({ name: f }) => (
@@ -363,14 +377,14 @@ export function Library() {
             onContextMenu={(e) => openMenu(e, folderMenu(f))}
             {...dropProps(f)}
           >
-            <span>📁 {f}</span>
+            <span><Glyph name="folder" />{f}</span>
             <span className="count">{inFolder(f)}</span>
             <button className="more" title="Folder actions" aria-label={`Actions for folder ${f}`} onClick={(e) => openMenu(e, folderMenu(f))}>⋯</button>
           </div>
         ))}
         {folders.length > 0 && (
           <div className={'side-item folder' + (folder === NONE ? ' on' : '') + (dropOn === '' ? ' drop' : '')} onClick={() => setFolder(NONE)} {...dropProps('')}>
-            <span>No folder</span>
+            <span><Glyph name="tray" />No folder</span>
             <span className="count">{inFolder('')}</span>
           </div>
         )}
@@ -441,7 +455,7 @@ export function Library() {
           />
           <button onClick={addArxiv} disabled={!arxiv.trim() || !!busy}>Add from arXiv</button>
           <span className="sep" />
-          <input placeholder="Find in list" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input className="find" type="search" placeholder="Find in list" value={q} onChange={(e) => setQ(e.target.value)} />
           <select
             title="Sort"
             value={sort}
@@ -466,7 +480,7 @@ export function Library() {
         </div>
         {currentFolder && (
           <div className="folder-head swap" key={currentFolder}>
-            <b>📁 {currentFolder}</b>
+            <b><Glyph name="folder" />{currentFolder}</b>
             <input
               key={currentFolder + '|' + currentDesc}
               className="cell folder-desc"

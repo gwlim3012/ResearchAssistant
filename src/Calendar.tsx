@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { today, Topic } from './api';
+import { today, Todo, Topic } from './api';
 
 const WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -12,8 +12,10 @@ export function Calendar(props: {
   compact?: boolean;
   onOpen: (slug: string, date: string) => void;
   onPickDay?: (date: string) => void;
+  todos?: Todo[];
+  onToggleTodo?: (t: Todo) => void;
 }) {
-  const { topics, selected, compact, onOpen, onPickDay } = props;
+  const { topics, selected, compact, onOpen, onPickDay, todos, onToggleTodo } = props;
   const [ym, setYm] = useState(() => (selected || today()).slice(0, 7));
   const [y, m] = ym.split('-').map(Number);
   const first = new Date(y, m - 1, 1).getDay();
@@ -70,11 +72,22 @@ export function Calendar(props: {
               </button>
             );
           }
+          const due = todos ? todos.filter((t) => t.date === d) : [];
+          due.sort((a, b) => Number(a.done) - Number(b.done));
+          // 칸 높이는 고정이다: 할 일 3개 + 기록 1개가 들어가고, 기록이 더 많은 날은 그만큼 할 일을 덜 보여 준다.
+          const cap = Math.max(1, 3 - Math.max(0, hits.length - 1));
           return (
-            <div key={i} className={cls}>
+            <div key={i} className={cls + (onPickDay ? ' pick' : '') + (due.length ? ' has' : '')} onClick={() => onPickDay?.(d)}>
               <span className="cal-day">{Number(d.slice(8))}</span>
+              {due.slice(0, cap).map((t) => (
+                <label key={t.id} className={'cal-todo' + (t.done ? ' done' : '')} title={t.text} onClick={(e) => e.stopPropagation()}>
+                  <input type="checkbox" checked={t.done} onChange={() => onToggleTodo?.(t)} />
+                  <span>{t.text}</span>
+                </label>
+              ))}
+              {due.length > cap && <span className="cal-more">+{due.length - cap} more</span>}
               {hits.map((t) => (
-                <button key={t.slug} className="cal-chip" style={{ ['--c' as any]: t.color }} title={`${t.name} · ${d}${t.tags?.[d]?.length ? ' · ' + t.tags[d].join(', ') : ''}`} onClick={() => onOpen(t.slug, d)}>
+                <button key={t.slug} className="cal-chip" style={{ ['--c' as any]: t.color }} title={`${t.name} · ${d}${t.tags?.[d]?.length ? ' · ' + t.tags[d].join(', ') : ''}`} onClick={(e) => { e.stopPropagation(); onOpen(t.slug, d); }}>
                   <span>{t.name}</span>
                   {t.tags?.[d]?.[0] && <em>{t.tags[d][0]}</em>}
                 </button>

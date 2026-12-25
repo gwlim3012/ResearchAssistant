@@ -7,7 +7,8 @@ import { z } from 'zod';
 import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Note, okId, parseNote, serializeNote } from './note';
+import { Note, okId, parseNote, serializeNote, revOf } from './note';
+import { writeAtomic, writeJsonAtomic, updateText, ChangedError } from './store';
 
 const args = process.argv.slice(2);
 const arg = (name: string) => {
@@ -85,20 +86,17 @@ async function upsertFolders(items: { name: string; description?: string }[]) {
     if (!found) list.push({ name, description: description || '' });
     else if (description !== undefined) found.description = description;
   }
-  await fs.writeFile(file, JSON.stringify(list, null, 2));
+  await writeJsonAtomic(file, list);
 }
 type Topic = { slug: string; name: string; dates: string[] };
 
 async function listPapers(): Promise<Paper[]> {
   const d = await dir('papers');
   if (!existsSync(d)) return [];
-  const out: Paper[] = [];
-  for (const f of await fs.readdir(d)) {
-    if (!f.endsWith('.json')) continue;
-    const p = await readJson<Paper | null>(path.join(d, f), null);
-    if (p?.id) out.push(p);
-  }
-  return out;
+  // 파일을 나란히 읽는다(논문이 많을 때 하나씩 읽으면 오래 걸린다).
+  const files = (await fs.readdir(d)).filter((f) => f.endsWith('.json'));
+  const all = await Promise.all(files.map((f) => readJson<Paper | null>(path.join(d, f), null)));
+  return all.filter((p): p is Paper => !!p?.id);
 }
 
 async function listTopics(): Promise<Topic[]> {
@@ -136,10 +134,7 @@ async function ensureTopic(name: string): Promise<Topic> {
   const d = await dir('notes', slug);
   const count = existsSync(await dir('notes')) ? (await fs.readdir(await dir('notes'))).length : 0;
   await fs.mkdir(d, { recursive: true });
-  await fs.writeFile(
-    path.join(d, '_topic.json'),
-    JSON.stringify({ name: name.trim(), color: TOPIC_COLORS[count % TOPIC_COLORS.length], createdAt: new Date().toISOString() }, null, 2),
-  );
+  await writeJsonAtomic(path.join(d, '_topic.json'), { name: name.trim(), color: TOPIC_COLORS[count % TOPIC_COLORS.length], createdAt: new Date().toISOString() });
   return { slug, name: name.trim(), dates: [] };
 }
 
@@ -206,30 +201,44 @@ server.registerTool(
   {
     title: '연구 노트 저장',
     description:
-      '연구 노트에 내용을 저장한다. 해당 주제·날짜의 노트가 이미 있으면 끝에 덧붙이고(기본), 없으면 새로 만든다. 주제가 없으면 새 주제를 만든다. 사용자가 대화 내용을 연구 노트에 남겨 달라고 할 때 쓴다.',
+      '연구 노트에 내용을 저장한다. 해당 주제·날짜의 노트가 이미 있으면 끝에 덧붙이고(기본), 없으면 새로 만든다. 주제가 없으면 새 주제를 만든다. 사용자가 대화 내용을 연구 노트에 남겨 달라고 할 때 쓴다. ' +
+      '이미 있는 노트를 replace 로 교체하려면 먼저 get_note 로 읽고, 거기 나온 rev 값을 함께 보내야 한다(읽은 뒤 사용자가 고친 내용을 덮어쓰지 않기 위해).',
     inputSchema: {
       topic: z.string().describe('연구 주제 이름. 기존 주제면 list_recent 에 나온 이름을 그대로 쓴다.'),
       content: z.string().describe('저장할 내용 (마크다운).'),
       date: z.string().optional().describe('YYYY-MM-DD. 생략하면 오늘.'),
       mode: z.enum(['append', 'replace']).optional().describe('append(기본): 기존 내용 뒤에 덧붙임. replace: 그 날짜 노트 전체를 교체.'),
       paper_ids: z.array(z.string()).optional().describe('이 노트에 연결할 논문 id 목록.'),
+      rev: z.string().optional().describe('replace 로 기존 노트를 교체할 때 필요. get_note 가 알려 준 rev 값.'),
     },
   },
-  safe(async ({ topic, content, date, mode, paper_ids }) => {
+  safe(async ({ topic, content, date, mode, paper_ids, rev }) => {
     const d = date || today();
     if (!okDate(d)) throw new Error('date 는 YYYY-MM-DD 형식이어야 합니다.');
     const t = await ensureTopic(topic);
     const file = await dir('notes', t.slug, `${d}.md`);
-    const existed = existsSync(file);
-    const note: Note = existed ? parseNote(await fs.readFile(file, 'utf8')) : { content: '', papers: [], tags: [] };
-    note.content = mode === 'replace' ? content.trim() + '\n' : (note.content.trimEnd() + '\n\n' + content.trim() + '\n').trimStart();
+    // 느린 일(논문 목록 읽기)을 먼저 끝내고, 노트는 읽은 직후에 쓴다. 쓰기 직전에 그사이 바뀌지 않았는지도 확인한다.
     const known = new Set((await listPapers()).map((p) => p.id));
-    const unknown: string[] = [];
-    for (const id of paper_ids || []) {
-      if (!known.has(id)) unknown.push(id);
-      else if (!note.papers.includes(id)) note.papers.push(id);
+    const unknown = (paper_ids || []).filter((id) => !known.has(id));
+    let existed = false;
+    let note: Note = { content: '', papers: [], tags: [] };
+    const stale = () => new Error(`${t.name} / ${d} 노트가 읽은 뒤에 바뀌었습니다. 아무것도 바꾸지 않았습니다. get_note 로 다시 읽고, 바뀐 내용을 반영해 다시 시도하세요.`);
+    try {
+      await updateText(file, (cur) => {
+        existed = cur !== null;
+        note = cur !== null ? parseNote(cur) : { content: '', papers: [], tags: [] };
+        if (mode === 'replace' && cur !== null) {
+          if (!rev) throw new Error('이미 있는 노트를 교체하려면 먼저 get_note 로 읽고, 거기 나온 rev 값을 함께 보내야 합니다. 덧붙이기만 하려면 mode 를 append 로 하세요.');
+          if (rev !== revOf(cur)) throw stale();
+        }
+        note.content = mode === 'replace' ? content.trim() + '\n' : (note.content.trimEnd() + '\n\n' + content.trim() + '\n').trimStart();
+        for (const id of paper_ids || []) if (known.has(id) && !note.papers.includes(id)) note.papers.push(id);
+        return serializeNote(t.name, d, note);
+      });
+    } catch (e) {
+      if (e instanceof ChangedError) throw stale();
+      throw e;
     }
-    await fs.writeFile(file, serializeNote(t.name, d, note));
     return text(
       `저장했습니다: ${t.name} / ${d} (${!existed ? '새 노트' : mode === 'replace' ? '교체' : '덧붙임'})` +
         (note.papers.length ? `\n연결된 논문: ${note.papers.join(', ')}` : '') +
@@ -253,11 +262,13 @@ server.registerTool(
     if (!t) throw new Error(`"${topic}" 주제를 찾을 수 없습니다. list_recent 로 주제 이름을 확인하세요.`);
     const d = date || t.dates[0];
     if (!d) throw new Error(`"${t.name}" 주제에는 아직 노트가 없습니다.`);
+    if (!okDate(d)) throw new Error('date 는 YYYY-MM-DD 형식이어야 합니다.');
     const file = await dir('notes', t.slug, `${d}.md`);
     if (!existsSync(file)) throw new Error(`${t.name} / ${d} 노트가 없습니다. 있는 날짜: ${t.dates.join(', ') || '없음'}`);
-    const note = parseNote(await fs.readFile(file, 'utf8'));
+    const raw = await fs.readFile(file, 'utf8');
+    const note = parseNote(raw);
     const papers = (await listPapers()).filter((p) => note.papers.includes(p.id));
-    return text(`# ${t.name} / ${d}\n${papers.length ? `연결된 논문:\n${papers.map(paperLine).join('\n')}\n` : ''}\n${note.content}`);
+    return text(`# ${t.name} / ${d}\nrev: ${revOf(raw)}\n${papers.length ? `연결된 논문:\n${papers.map(paperLine).join('\n')}\n` : ''}\n${note.content}`);
   }),
 );
 
@@ -364,13 +375,20 @@ server.registerTool(
     const t = await findTopic(topic);
     if (!t) throw new Error(`"${topic}" 주제를 찾을 수 없습니다.`);
     const d = date || t.dates[0];
+    if (d && !okDate(d)) throw new Error('date 는 YYYY-MM-DD 형식이어야 합니다.');
     const file = d ? await dir('notes', t.slug, `${d}.md`) : '';
     if (!d || !existsSync(file)) throw new Error('해당 노트가 없습니다. save_note 로 먼저 노트를 만드세요.');
     const p = await findPaper(paper);
-    const note = parseNote(await fs.readFile(file, 'utf8'));
-    if (note.papers.includes(p.id)) return text(`이미 연결돼 있습니다: ${t.name} / ${d} ↔ ${p.title}`);
-    note.papers.push(p.id);
-    await fs.writeFile(file, serializeNote(t.name, d, note));
+    let already = false;
+    await updateText(file, (cur) => {
+      if (cur === null) throw new Error('해당 노트가 없습니다. save_note 로 먼저 노트를 만드세요.');
+      const note = parseNote(cur);
+      already = note.papers.includes(p.id);
+      if (already) return null;
+      note.papers.push(p.id);
+      return serializeNote(t.name, d, note);
+    });
+    if (already) return text(`이미 연결돼 있습니다: ${t.name} / ${d} ↔ ${p.title}`);
     return text(`연결했습니다: ${t.name} / ${d} ↔ ${p.title}`);
   }),
 );
@@ -517,8 +535,8 @@ server.registerTool(
           status: 'unread', addedAt: new Date().toISOString(), source: `https://arxiv.org/abs/${aid}`, folder: folder || undefined, abstract: meta.summary,
         };
         await fs.mkdir(await dir('papers'), { recursive: true });
-        await fs.writeFile(await dir('papers', `${id}.pdf`), buf);
-        await fs.writeFile(await dir('papers', `${id}.json`), JSON.stringify(paper, null, 2));
+        await writeAtomic(await dir('papers', `${id}.pdf`), buf);
+        await writeJsonAtomic(await dir('papers', `${id}.json`), paper);
         if (folder) await upsertFolders([{ name: folder }]);
         existing.push(paper as Paper);
         out.push(`✓ ${meta.title} (id: ${id}${folder ? `, 폴더: ${folder}` : ''})`);
@@ -574,7 +592,7 @@ server.registerTool(
       if (c.category !== undefined) p.category = cleanName(c.category);
       if (c.tags) p.tags = c.tags.map((t) => t.trim()).filter(Boolean).slice(0, 30);
       if (c.status) p.status = c.status;
-      await fs.writeFile(file, JSON.stringify(p, null, 2));
+      await writeJsonAtomic(file, p);
       done.push(`- ${p.title.slice(0, 70)}: ${before} → ${p.folder || '-'} / ${p.category || '-'}${c.tags ? ` · 태그: ${p.tags.join(', ')}` : ''}`);
     }
     await upsertFolders([...folders, ...(folderItems || [])]);

@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { marked } from 'marked';
-import DOMPurify from 'dompurify';
 import { api, ChatMessage, Models, Quote, today, Topic } from './api';
+import { Usage } from './Usage';
+import { Md, throttled } from './Md';
 
-const render = (md: string) => DOMPurify.sanitize(marked.parse(md, { async: false, breaks: true }) as string);
 const label = (m: string) => (m.startsWith('cc:') ? `Claude ${m.slice(3)} (subscription)` : m.replace(/^(claude|openai):/, ''));
 
 // 모델에 보낼 때는 인용 구절을 질문 앞에 붙인다.
@@ -34,11 +33,15 @@ export function Chat(props: {
   const [error, setError] = useState('');
   const [noteFor, setNoteFor] = useState<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const histOk = useRef(false);
+  const [usageTick, setUsageTick] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    api.chatHistory(paperId).then(setMessages).catch(() => {});
+    // 기록을 읽지 못했으면 저장도 하지 않는다(읽기 실패를 빈 기록으로 덮어쓰지 않게).
+    histOk.current = false;
+    api.chatHistory(paperId).then((list) => { setMessages(list); histOk.current = true; }).catch(() => flash('Couldn’t load this paper’s chat history, so new messages here won’t be saved. Reopen the paper to try again.'));
     api.models().then(setModels).catch((e) => setError(e.message));
     return () => abortRef.current?.abort();
   }, [paperId]);
@@ -82,6 +85,8 @@ export function Chat(props: {
     const ac = new AbortController();
     abortRef.current = ac;
     let answer = '';
+    // 조각마다 다시 그리지 않고 잠깐씩 모아서 그린다.
+    const paint = throttled(() => setMessages([...history, { role: 'assistant', content: answer, model }]));
     try {
       const paperText = await getPaperText();
       await api.chat(
@@ -89,19 +94,21 @@ export function Chat(props: {
         { model, messages: history.map(toWire), paperText },
         (t) => {
           answer += t;
-          setMessages([...history, { role: 'assistant', content: answer, model }]);
+          paint.call();
         },
         ac.signal,
       );
     } catch (e) {
       if ((e as Error).name !== 'AbortError') setError((e as Error).message);
     }
+    paint.cancel();
     setBusy(false);
+    setUsageTick((n) => n + 1);
     // 답변이 조금이라도 왔으면 대화를 남기고, 아니면 질문을 입력창으로 되돌린다.
     if (answer.trim()) {
       const done = [...history, { role: 'assistant' as const, content: answer, model }];
       setMessages(done);
-      api.saveChatHistory(paperId, done).catch(() => flash('Couldn’t save the chat history.'));
+      if (histOk.current) api.saveChatHistory(paperId, done).catch(() => flash('Couldn’t save the chat history.'));
     } else {
       setMessages(messages);
       if (!preset) setInput(q);
@@ -128,6 +135,7 @@ export function Chat(props: {
   function clearAll() {
     if (!confirm('Clear all chat history for this paper?')) return;
     setMessages([]);
+    histOk.current = true;
     api.saveChatHistory(paperId, []);
   }
 
@@ -154,6 +162,7 @@ export function Chat(props: {
             </optgroup>
           )}
         </select>
+        {model && <Usage model={model} tick={usageTick} />}
         {messages.length > 0 && <button className="link" onClick={clearAll}>Clear chat</button>}
       </div>
 
@@ -180,7 +189,7 @@ export function Chat(props: {
               </>
             ) : (
               <>
-                {m.content ? <div className="md-view" dangerouslySetInnerHTML={{ __html: render(m.content) }} /> : <span className="muted">Waiting for a reply…</span>}
+                {m.content ? <Md text={m.content} /> : <span className="muted">Waiting for a reply…</span>}
                 {m.content && !(busy && i === messages.length - 1) && (
                   <div className="msg-actions">
                     <span className="muted">{label(m.model || '')}</span>

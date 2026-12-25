@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { recordTokens } from './usage';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -28,6 +29,8 @@ export async function listModels(apiKey?: string): Promise<string[]> {
   return out.sort((a, b) => b.created - a.created).map((m) => m.id);
 }
 
+const tokensOf = (u: any) => ({ input: u?.prompt_tokens ?? 0, output: u?.completion_tokens ?? 0, cached: u?.prompt_tokens_details?.cached_tokens ?? 0 });
+
 const systemPrompt = (title: string, text: string) =>
   `You are a research assistant helping the user read the paper "${title}". Its full text is below. ` +
   `Base your answers on the paper. When you bring in knowledge from outside the paper, say that it is not from the paper. ` +
@@ -38,11 +41,13 @@ export async function* chat(apiKey: string | undefined, model: string, paper: { 
   const stream = await client(apiKey).chat.completions.create({
     model,
     stream: true,
+    stream_options: { include_usage: true },
     messages: [{ role: 'system', content: systemPrompt(paper.title, paper.text) }, ...messages],
   });
   for await (const chunk of stream) {
     const delta = chunk.choices[0]?.delta?.content;
     if (delta) yield delta;
+    if (chunk.usage) recordTokens('openai', tokensOf(chunk.usage));
   }
 }
 
@@ -87,12 +92,19 @@ export async function* assistant(
     }));
     const convo: any[] = [{ role: 'system', content: system }, ...messages];
     let wrote = false;
+    // 도구를 쓰는 동안 여러 번 오가므로 사용량을 합친다.
+    const total = { input: 0, output: 0, cached: 0 };
     for (let round = 0; round < 24; round++) {
       if (signal?.aborted) return;
-      const stream = await client(apiKey).chat.completions.create({ model, stream: true, messages: convo, tools }, { signal });
+      const stream = await client(apiKey).chat.completions.create({ model, stream: true, stream_options: { include_usage: true }, messages: convo, tools }, { signal });
       let text = '';
       const calls: { id: string; name: string; args: string }[] = [];
       for await (const chunk of stream) {
+        if (chunk.usage) {
+          const t = tokensOf(chunk.usage);
+          total.input += t.input; total.output += t.output; total.cached += t.cached;
+          recordTokens('openai', total);
+        }
         const delta = chunk.choices[0]?.delta;
         if (delta?.content) {
           if (!text && wrote) yield '\n\n';

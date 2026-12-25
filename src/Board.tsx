@@ -82,8 +82,10 @@ export function Board({ slug, date, noteHtml, wide, onWide, onEditNote }: { slug
     window.clearTimeout(saveT.current);
     if (!dirty.current || !canSave.current) return;
     dirty.current = false;
-    return api.saveBoard(slug, date, R.current.items).then(() => setErr('')).catch(() => {
+    return api.saveBoard(slug, date, R.current.items).then(() => setErr('')).catch((e: any) => {
       dirty.current = true;
+      // 항목이 너무 많아 거절된 저장은 다시 보내도 같으므로, 이유를 보여 주고 다음 변경 때 다시 시도한다.
+      if (e?.status === 413) return setErr(e.message);
       setErr('Couldn’t save the canvas. Retrying…');
       saveT.current = window.setTimeout(save, 4000);
     });
