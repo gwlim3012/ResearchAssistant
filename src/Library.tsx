@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, cached, Folder, go, Paper, STATUS } from './api';
+import { guessMeta, type PdfInfo, type TextItem } from './pdfmeta';
 import { ask } from './dialog';
 import { toast } from './toast';
 
@@ -15,24 +16,29 @@ const savedView = (): { cat: string | null; folder: string | null; status: strin
 
 const NONE = '\u0000none';
 
-// PDF 안에 들어 있는 제목·저자 정보를 읽는다. 없으면 파일 이름을 쓴다.
+// PDF 에 적힌 정보와 첫 쪽에 찍힌 글자로 제목·저자·연도를 알아낸다. 못 읽으면 파일 이름을 쓴다.
 async function readMeta(data: ArrayBuffer, fileName: string): Promise<Partial<Paper>> {
-  const fallback = fileName.replace(/\.pdf$/i, '');
   try {
     const [pdfjsLib, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')]);
     pdfjsLib.GlobalWorkerOptions.workerSrc = worker.default;
     const pdf = await pdfjsLib.getDocument({ data: data.slice(0) }).promise;
-    const info = ((await pdf.getMetadata()).info || {}) as Record<string, string>;
-    const title = (info.Title || '').trim();
-    const year = /D:(\d{4})/.exec(info.CreationDate || '')?.[1] || '';
-    await pdf.destroy();
-    return {
-      title: title.length > 3 && !/^(untitled|microsoft word)/i.test(title) ? title : fallback,
-      authors: (info.Author || '').trim(),
-      year,
-    };
+    try {
+      const info = ((await pdf.getMetadata()).info || {}) as PdfInfo;
+      let items: TextItem[] = [];
+      let pageHeight = 0;
+      try {
+        const page = await pdf.getPage(1);
+        pageHeight = page.view[3] - page.view[1];
+        items = (await page.getTextContent()).items as unknown as TextItem[];
+      } catch {
+        /* 첫 쪽 글자를 못 읽으면 적힌 정보만 쓴다 */
+      }
+      return guessMeta({ info, items, pageHeight, fileName });
+    } finally {
+      await pdf.destroy();
+    }
   } catch {
-    return { title: fallback };
+    return guessMeta({ fileName });
   }
 }
 
@@ -638,7 +644,7 @@ export function Library() {
 
 // "주저자 외 N명"
 function shortAuthors(authors: string) {
-  const list = authors.split(',').map((a) => a.trim()).filter(Boolean);
+  const list = authors.split(/[,;]/).map((a) => a.trim()).filter(Boolean);
   if (list.length <= 1) return list[0] || '';
   return `${list[0]} et al.`;
 }

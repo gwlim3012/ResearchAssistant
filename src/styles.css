@@ -124,7 +124,8 @@ table.papers { width: 100%; border-collapse: collapse; background: var(--panel);
 .pdf-wrap { flex: 1; min-width: 0; position: relative; }
 .pdf-container { position: absolute; inset: 0; overflow: auto; background: var(--s3); }
 .pdf-error { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--danger); background: var(--bg); }
-.pdfViewer .page { box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18); }
+/* pdf.js 는 content-box 를 전제로 쪽 크기를 정한다. border-box 면 글자층이 그림보다 커져 선택이 아래로 밀린다. */
+.pdfViewer .page { box-sizing: content-box; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18); }
 .hl-layer { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: multiply; z-index: 1; }
 .hl { position: absolute; border-radius: 2px; opacity: 0.75; }
 .hl.active { opacity: 1; outline: 2px solid rgba(79, 103, 135, 0.85); }
