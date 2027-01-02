@@ -25,6 +25,8 @@ Workspace is a research assistant app that keeps your papers, notes, and ideas i
 
 **Windows** – Download `Workspace-Setup-<version>.exe` from [Releases](https://github.com/gwlim3012/ResearchAssistant/releases) and run it. The installer isn't code-signed, so if Windows shows a warning, click **More info → Run anyway**.
 
+**macOS** – TBA
+
 **From source** – Requires Node.js 22 or later.
 
 ```
